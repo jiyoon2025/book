@@ -341,7 +341,7 @@
 
 <div class="input-area">
   <div class="input-label">내역 붙여넣기</div>
-  <textarea id="inputText" placeholder=""></textarea>
+  <textarea id="inputText" placeholder="[카카오뱅크] 05/16 21:54&#10;신*윤님(4656)계좌&#10;입금 2,000원&#10;(신지윤)"></textarea>
   <div class="btn-row">
     <button class="btn btn-add" id="btnAdd">+ 추가</button>
     <button class="btn btn-excel" id="btnExcel">📊 엑셀</button>
@@ -395,7 +395,7 @@
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script>
 (function () {
   let entries = [];
@@ -604,26 +604,14 @@
       balMap[e.id] = running;
     });
 
+    // 시트1: 입금
     const incomes = entries.filter(e => e.type === 'income');
-    const incomeData = [['날짜','시간','금액','메모']];
-    const incomeDR = {};
-    incomes.forEach(e => {
-      (incomeDR[e.date] = incomeDR[e.date]||[]).push(incomeData.length);
-      incomeData.push([e.date, e.time, e.amount, e.memo]);
-    });
-    const ws1 = XLSX.utils.aoa_to_sheet(incomeData);
-    applyStyle(ws1, incomeData, incomeDR, 'income');
+    const ws1 = buildSheet(incomes, balMap, 'income');
     XLSX.utils.book_append_sheet(wb, ws1, '입금');
 
+    // 시트2: 출금
     const expenses = entries.filter(e => e.type === 'expense');
-    const expenseData = [['날짜','시간','금액','메모','잔액']];
-    const expenseDR = {};
-    expenses.forEach(e => {
-      (expenseDR[e.date] = expenseDR[e.date]||[]).push(expenseData.length);
-      expenseData.push([e.date, e.time, e.amount, e.memo, balMap[e.id]]);
-    });
-    const ws2 = XLSX.utils.aoa_to_sheet(expenseData);
-    applyStyle(ws2, expenseData, expenseDR, 'expense');
+    const ws2 = buildSheet(expenses, balMap, 'expense');
     XLSX.utils.book_append_sheet(wb, ws2, '출금');
 
     const today = new Date().toLocaleDateString('ko-KR').replace(/\. /g,'-').replace('.','');
@@ -631,22 +619,107 @@
     showToast('엑셀 저장됐어 📊');
   }
 
-  function applyStyle(ws, data, dateRows, type) {
-    ws['!cols'] = [{wch:8},{wch:10},{wch:12},{wch:20},...(type==='expense'?[{wch:14}]:[])];
-    const cols = type === 'income' ? 4 : 5;
-    const hColor = type === 'income' ? '1a9e6e' : 'c0392b';
-    for (let c = 0; c < cols; c++) {
-      const cell = XLSX.utils.encode_cell({r:0,c});
-      if (ws[cell]) ws[cell].s = { fill:{fgColor:{rgb:hColor}}, font:{bold:true,color:{rgb:'FFFFFF'}}, alignment:{horizontal:'center'} };
-    }
-    if (type === 'expense') {
-      for (let r = 1; r < data.length; r++) {
-        const cell = XLSX.utils.encode_cell({r,c:4});
-        if (ws[cell]) ws[cell].s = { fill:{fgColor:{rgb:'EEF2FF'}}, font:{bold:true,color:{rgb:'4F7CFF'}}, alignment:{horizontal:'right'} };
+  function buildSheet(list, balMap, type) {
+    const isExp = type === 'expense';
+    const hBg   = isExp ? 'C0392B' : '1A9E6E';
+    const cols   = isExp ? 5 : 4;
+
+    const headerStyle = {
+      fill: { fgColor: { rgb: hBg } },
+      font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 11 },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: { bottom: { style: 'medium', color: { rgb: 'FFFFFF' } } }
+    };
+
+    const balStyle = {
+      fill: { fgColor: { rgb: 'EEF2FF' } },
+      font: { bold: true, color: { rgb: '4F7CFF' }, sz: 11 },
+      alignment: { horizontal: 'right', vertical: 'center' }
+    };
+
+    const dateStyle = {
+      fill: { fgColor: { rgb: 'E8EDFF' } },
+      font: { bold: true, color: { rgb: '4F7CFF' }, sz: 10 },
+      alignment: { horizontal: 'left', vertical: 'center' }
+    };
+
+    const normalStyle = {
+      font: { sz: 10 },
+      alignment: { vertical: 'center' }
+    };
+
+    const amtStyle = {
+      font: { bold: true, color: { rgb: isExp ? 'C0392B' : '1A9E6E' }, sz: 10 },
+      alignment: { horizontal: 'right', vertical: 'center' }
+    };
+
+    // 날짜별 그룹
+    const groups = {};
+    list.forEach(e => { (groups[e.date] = groups[e.date]||[]).push(e); });
+
+    const rows = [];
+    // 헤더행
+    const hdr = isExp
+      ? ['날짜','시간','금액','메모','잔액']
+      : ['날짜','시간','금액','메모'];
+    rows.push(hdr.map(v => ({ v, s: headerStyle })));
+
+    const groupRanges = []; // 날짜 그룹 행 범위 저장
+
+    Object.keys(groups).sort().forEach(date => {
+      const items = groups[date];
+      const sum = items.reduce((s,e)=>s+e.amount,0);
+
+      // 날짜 소계행
+      const label = `📅 ${date}  (${isExp?'출금':'입금'} ${sum.toLocaleString()}원)`;
+      const dateRow = Array.from({length: cols}, (_, i) =>
+        i === 0 ? { v: label, s: dateStyle } : { v: '', s: dateStyle }
+      );
+      rows.push(dateRow);
+
+      const groupStart = rows.length;
+
+      items.forEach(e => {
+        const row = [
+          { v: e.date, s: normalStyle },
+          { v: e.time, s: normalStyle },
+          { v: e.amount, s: amtStyle },
+          { v: e.memo,   s: normalStyle },
+        ];
+        if (isExp) row.push({ v: balMap[e.id], s: balStyle });
+        rows.push(row);
+      });
+
+      const groupEnd = rows.length - 1;
+      groupRanges.push({ start: groupStart, end: groupEnd });
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(rows.map(r => r.map(c => c.v)));
+
+    // 스타일 적용
+    rows.forEach((row, r) => {
+      row.forEach((cell, c) => {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        if (!ws[ref]) ws[ref] = { v: cell.v };
+        ws[ref].s = cell.s;
+      });
+    });
+
+    // 컬럼 너비
+    ws['!cols'] = [
+      { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 20 },
+      ...(isExp ? [{ wch: 14 }] : [])
+    ];
+
+    // 행 그룹핑 (날짜별 접기)
+    ws['!rows'] = rows.map((_, i) => {
+      for (const g of groupRanges) {
+        if (i >= g.start && i <= g.end) return { level: 1, hidden: false };
       }
-    }
-    ws['!rows'] = [];
-    Object.values(dateRows).forEach(rows => { rows.forEach(r => { ws['!rows'][r] = {level:1}; }); });
+      return {};
+    });
+
+    return ws;
   }
 
   render();
